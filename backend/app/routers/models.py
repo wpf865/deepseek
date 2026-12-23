@@ -1,5 +1,4 @@
-import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from ..config import settings
 from ..deps import get_current_user
@@ -8,41 +7,34 @@ from ..schemas import ModelOut
 
 router = APIRouter()
 
-MODELS = [
-    ModelOut(
-        id="deepseek-chat",
-        name="DeepSeek-V3.2",
-        description="通用对话模型，速度快",
-    ),
-    ModelOut(
-        id="deepseek-reasoner",
-        name="DeepSeek-R1",
-        description="深度推理模型（开启深度思考时自动使用）",
-    ),
-]
+MODEL_LABELS = {
+    "glm-4.6": "GLM-4.6 (深度推理 Pro)",
+    "glm-4-plus": "GLM-4-Plus (v4 Pro)",
+    "glm-4-flash": "GLM-4-Flash (极速版)",
+    "glm-4-air": "GLM-4-Air (轻量版)",
+}
+
+
+def build_models() -> list[ModelOut]:
+    return [
+        ModelOut(
+            id=m,
+            name=MODEL_LABELS.get(m, m),
+            description="智谱 OpenAI 兼容模型" if m != settings.REASONER_MODEL else "支持深度思考推理",
+        )
+        for m in settings.LLM_MODELS
+    ]
 
 
 @router.get("/models", response_model=list[ModelOut])
 def list_models():
-    return MODELS
+    return build_models()
 
 
 @router.get("/balance")
 def get_balance(current: User = Depends(get_current_user)):
-    if not current.api_key:
-        raise HTTPException(status_code=400, detail="尚未设置 API Key")
-    try:
-        resp = httpx.get(
-            f"{settings.DEEPSEEK_BASE_URL}/user/balance",
-            headers={"Authorization": f"Bearer {current.api_key}"},
-            timeout=10.0,
-        )
-        data = resp.json()
-        infos = data.get("balance_infos", {})
-        return {
-            "available": data.get("is_available", False),
-            "total": infos.get("total_balance", "0"),
-            "currency": infos.get("currency", "CNY"),
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"查询余额失败: {exc}")
+    return {
+        "available": bool(current.api_key or settings.LLM_API_KEY),
+        "total": "已接入智谱GLM",
+        "currency": "",
+    }

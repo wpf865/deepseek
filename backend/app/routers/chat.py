@@ -62,10 +62,8 @@ def stream_chat(
     )
     if not conversation:
         raise HTTPException(status_code=404, detail="会话不存在")
-    if not current.api_key:
-        raise HTTPException(status_code=400, detail="请先在左下角更换并填写 API Key")
 
-    model = "deepseek-reasoner" if payload.deep_thinking else payload.model
+    model = settings.REASONER_MODEL if payload.deep_thinking else payload.model
 
     search_results = []
     if payload.web_search:
@@ -93,19 +91,22 @@ def stream_chat(
         conversation.title = payload.message[:20]
     db.commit()
 
-    api_key = current.api_key
-    url = f"{settings.DEEPSEEK_BASE_URL}/chat/completions"
+    api_key = current.api_key or settings.LLM_API_KEY
+    url = f"{settings.LLM_BASE_URL}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     body = {"model": model, "messages": messages, "stream": True}
     search_json = json.dumps(search_results, ensure_ascii=False) if search_results else None
+    conversation_id = conversation.id
 
     async def event_stream():
+        from ..database import SessionLocal
+
         full_content = ""
         full_reasoning = ""
         try:
             if search_results:
                 yield sse("search", {"results": search_results})
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0)) as client:
                 async with client.stream("POST", url, headers=headers, json=body) as resp:
                     if resp.status_code != 200:
                         err_text = await resp.aread()
@@ -125,7 +126,7 @@ def stream_chat(
                         except json.JSONDecodeError:
                             continue
                         delta = chunk.get("choices", [{}])[0].get("delta", {})
-                        reasoning = delta.get("reasoning_content")
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                         token = delta.get("content")
                         if reasoning:
                             full_reasoning += reasoning
@@ -135,22 +136,28 @@ def stream_chat(
                             yield sse("token", {"content": token})
             yield sse("done", {"content": full_content})
         except httpx.ConnectError:
-            yield sse("error", {"detail": "无法连接AI模型服务，请检查网络或API Key"})
+            yield sse("error", {"detail": "无法连接AI模型服务，请检查网络"})
             return
         except Exception as exc:
             yield sse("error", {"detail": f"流式输出异常: {exc}"})
             return
 
-        assistant_msg = Message(
-            conversation_id=conversation.id,
-            role="assistant",
-            content=full_content,
-            reasoning_content=full_reasoning or None,
-            search_context=search_json,
-            model=model,
-        )
-        db.add(assistant_msg)
-        conversation.updated_at = datetime.utcnow()
-        db.commit()
+        writable = SessionLocal()
+        try:
+            assistant_msg = Message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=full_content,
+                reasoning_content=full_reasoning or None,
+                search_context=search_json,
+                model=model,
+            )
+            writable.add(assistant_msg)
+            conv = writable.query(Conversation).get(conversation_id)
+            if conv:
+                conv.updated_at = datetime.utcnow()
+            writable.commit()
+        finally:
+            writable.close()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

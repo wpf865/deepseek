@@ -22,7 +22,7 @@ export default function Chat() {
   const [deepThinking, setDeepThinking] = useState(false);
   const [webSearch, setWebSearch] = useState(false);
   const [models, setModels] = useState([]);
-  const [selectedModel, setSelectedModel] = useState("deepseek-chat");
+  const [selectedModel, setSelectedModel] = useState("glm-4-flash");
   const [streaming, setStreaming] = useState(false);
   const [balance, setBalance] = useState(null);
   const [me, setMe] = useState(null);
